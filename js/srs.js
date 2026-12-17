@@ -329,8 +329,8 @@ async function addTopic(courseId, topicId) {
     render();
     toast(t('packLoading'));
     try {
-      const cleanUrl = tp.url.replace(/^\.?\//, '');
-      const res = await fetch(cleanUrl + (cleanUrl.includes('?') ? '&' : '?') + 'v=' + Date.now(), { cache: 'no-store' });
+      const fullUrl = resolveDictUrl(tp.url);
+      const res = await fetchWithTimeout(fullUrl + (fullUrl.includes('?') ? '&' : '?') + 'v=' + Date.now(), { cache: 'no-store' }, 12000);
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
       items = Array.isArray(data) ? data : (data.items || data.words || []);
@@ -338,8 +338,9 @@ async function addTopic(courseId, topicId) {
       loadingPackId = null;
       render();
       return toast(t('packErr'));
+    } finally {
+      loadingPackId = null;
     }
-    loadingPackId = null;
   }
 
   if (!items || !items.length) {
@@ -357,8 +358,8 @@ async function addTopic(courseId, topicId) {
     const term = (it.sv || it.term || it.word || '').trim();
     if (!term) return;
     const k = term.toLowerCase();
-    const wAudio = safeUrl(it.audioUrl);
-    const eAudio = safeUrl(it.exAudioUrl);
+    const wAudio = safeUrl(resolveDictUrl(it.audioUrl));
+    const eAudio = safeUrl(resolveDictUrl(it.exAudioUrl));
     const trans = { ...(it.translations || {}) };
     if (it.ar) trans.ar = it.ar;
     if (it.en) trans.en = it.en;
@@ -410,7 +411,7 @@ async function addTopic(courseId, topicId) {
     };
     if (wAudio) w.audioUrl = wAudio;
     if (eAudio) w.exAudioUrl = eAudio;
-    const imgU = safeUrl(it.imgUrl);
+    const imgU = safeUrl(resolveDictUrl(it.imgUrl));
     if (imgU) w.imgUrl = imgU;
     words.push(w);
     n++;

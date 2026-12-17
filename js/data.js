@@ -1,4 +1,5 @@
 const REMOTE_CATALOG_URL = 'https://muhannadahmedalkhedir-spec.github.io/ordkort-dicts/catalog.json';
+const DICTS_BASE_URL = 'https://muhannadahmedalkhedir-spec.github.io/ordkort-dicts/';
 const WORKER_URL = 'https://ordkort-tts.muhannad-ahmed-alkhedir.workers.dev';
 const AUDIO_VERSION = 'v1';
 const MAX_AUDIO_CACHE_BYTES = 100 * 1024 * 1024;
@@ -52,11 +53,9 @@ function setTheme(v) {
 function toggleTheme() { setTheme(theme === 'dark' ? 'light' : 'dark'); }
 applyTheme();
 
-// حالة المستخدم (طالب برمز فصل / معلم / دراسة ذاتية)
 let userAuth = null;
 try { userAuth = JSON.parse(localStorage.getItem('ordna-auth')); } catch (e) {}
 
-// معلومات الفصل المنضم إليه الطالب حالياً
 let activeClass = null;
 try { activeClass = JSON.parse(localStorage.getItem('ordna-active-class')); } catch (e) {}
 
@@ -78,7 +77,6 @@ const PH = () => 'Svenska';
 const exPhTxt = () => lang === 'sv' ? curC().exPhSv : (lang === 'ar' ? curC().exPhAr : curC().exPhEn);
 const packsPhTxt = () => lang === 'sv' ? curC().packsPhSv : (lang === 'ar' ? curC().packsPhAr : curC().packsPhEn);
 
-// استخراج المعنى حسب لغة الطالب المختارة (مع الاحتياطي بالإنجليزية أو العربية)
 function getWordMeaning(w, targetSl = studyLang) {
   if (w.translations && w.translations[targetSl]) return w.translations[targetSl];
   if (w[targetSl]) return w[targetSl];
@@ -158,12 +156,27 @@ function toast(m, ms) {
   toast.t = setTimeout(() => e.classList.remove('show'), ms || 2600);
 }
 
-// الانضمام لفصل المعلم عبر رمز الفصل (Klasskod) ومزامنة بطاقاته
+async function fetchWithTimeout(resource, options = {}, timeoutMs = 12000) {
+  const controller = new AbortController();
+  const id = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(resource, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(id);
+  }
+}
+
+function resolveDictUrl(rawUrl) {
+  if (!rawUrl) return '';
+  if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) return rawUrl;
+  return DICTS_BASE_URL + rawUrl.replace(/^\.?\//, '');
+}
+
 async function joinClassByCode(rawCode, silent = false) {
   const code = String(rawCode || '').trim().toUpperCase();
   if (!code) return false;
   try {
-    const res = await fetch(`${WORKER_URL}/api/class/${encodeURIComponent(code)}`);
+    const res = await fetchWithTimeout(`${WORKER_URL}/api/class/${encodeURIComponent(code)}`);
     const data = await res.json();
     if (!res.ok || !data.ok) {
       if (!silent) toast(t('classNotFound'));
@@ -181,7 +194,6 @@ async function joinClassByCode(rawCode, silent = false) {
     const packId = `class_${data.code}`;
     const existingMap = new Map(words.filter(w => w.packId === packId).map(w => [w.sv.toLowerCase(), w]));
 
-    // إبقاء البطاقات الشخصية والكتالوج، وتحديث بطاقات هذا الفصل مع الحفاظ على تقدم الطالب (box, due)
     const otherWords = words.filter(w => w.packId !== packId);
     const syncedCards = (data.cards || []).map(c => {
       const prev = existingMap.get((c.sv || '').toLowerCase());
@@ -215,7 +227,6 @@ async function joinClassByCode(rawCode, silent = false) {
   }
 }
 
-// تخزين الصور محلياً في IndexedDB
 const IDBI = () => new Promise((ok, no) => { const r = indexedDB.open('ordna-img', 1); r.onupgradeneeded = () => r.result.createObjectStore('i'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
 async function iget(k) { try { const d = await IDBI(); return await new Promise(ok => { const q = d.transaction('i').objectStore('i').get(k); q.onsuccess = () => ok(q.result || null); q.onerror = () => ok(null); }); } catch (e) { return null; } }
 async function iput(k, v) { try { const d = await IDBI(); await new Promise(ok => { const x = d.transaction('i', 'readwrite'); x.objectStore('i').put(v, k); x.oncomplete = ok; x.onerror = ok; }); } catch (e) {} }
@@ -223,11 +234,24 @@ async function idel(k) { try { const d = await IDBI(); await new Promise(ok => {
 function shrink(f, max = 640) { return new Promise((ok, no) => { const u = URL.createObjectURL(f), im = new Image(); im.onload = () => { const r = Math.min(1, max / Math.max(im.width, im.height)), c = document.createElement('canvas'); c.width = Math.round(im.width * r); c.height = Math.round(im.height * r); c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(u); c.toBlob(b => b ? ok(b) : no(new Error('img')), 'image/jpeg', .75); }; im.onerror = () => no(new Error('img')); im.src = u; }); }
 async function showImg(el, id) { const b = await iget(id); if (b && el) { el.src = URL.createObjectURL(b); el.style.display = ''; } }
 
-// تحميل الكتالوج السويدي من GitHub Pages
 let CATALOG = { sv: [] };
 if (REMOTE_CATALOG_URL) {
-  fetch(REMOTE_CATALOG_URL + '?v=' + Date.now(), { cache: 'no-store' }).then(r => r.json()).then(data => {
-    if (data && data.sv) CATALOG.sv = data.sv;
-    if (typeof render === 'function') render();
-  }).catch(() => {});
+  fetchWithTimeout(REMOTE_CATALOG_URL + '?v=' + Date.now(), { cache: 'no-store' }, 12000)
+    .then(r => r.json())
+    .then(data => {
+      if (data && Array.isArray(data.sv)) {
+        CATALOG.sv = data.sv.map(cat => {
+          const mapTopic = tp => ({ ...tp, url: resolveDictUrl(tp.url) });
+          return {
+            ...cat,
+            topics: Array.isArray(cat.topics) ? cat.topics.map(mapTopic) : undefined,
+            books: Array.isArray(cat.books)
+              ? cat.books.map(b => ({ ...b, topics: Array.isArray(b.topics) ? b.topics.map(mapTopic) : [] }))
+              : undefined
+          };
+        });
+      }
+      if (typeof render === 'function') render();
+    })
+    .catch(() => {});
 }
