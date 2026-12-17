@@ -1,0 +1,18 @@
+{
+  "name": "ordna",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Ordna - Swedish vocabulary trainer",
+  "scripts": {
+    "sync": "cap sync android",
+    "open": "cap open android"
+  },
+  "dependencies": {
+    "@capacitor/android": "7.6.11",
+    "@capacitor/core": "7.6.11"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "^4.0.0",
+    "@capacitor/cli": "7.6.11"
+  }
+}
