@@ -3,11 +3,22 @@ let pdel = -1, pdelFolder = null, preset = false, qmode = 'choice', exOn = false
 let studyScope = 'all', openLibCourse = null, openMyFolders = {};
 let targetPackId = 'custom';
 let roundSize = 25;
+
 try { targetPackId = localStorage.getItem(curC().targetKey) || 'custom'; } catch (e) {}
 try {
   const savedRound = localStorage.getItem('ordna-round-size');
   if (savedRound !== null) roundSize = Number(savedRound);
 } catch (e) {}
+try {
+  const savedScope = JSON.parse(localStorage.getItem('ordna-study-scope'));
+  if (savedScope === 'all' || typeof savedScope === 'string' || Array.isArray(savedScope)) {
+    studyScope = savedScope;
+  }
+} catch (e) {}
+
+function saveScope() {
+  try { localStorage.setItem('ordna-study-scope', JSON.stringify(studyScope)); } catch (e) {}
+}
 
 function setTargetFolder(v) { targetPackId = v; try { localStorage.setItem(curC().targetKey, v); } catch (e) {} }
 function setRoundSize(n) {
@@ -44,12 +55,20 @@ function scopedWords() {
   if (!studyScope || studyScope === 'all') return words;
   if (Array.isArray(studyScope)) {
     const valid = studyScope.filter(id => words.some(w => (w.packId || 'custom') === id));
-    if (!valid.length) { studyScope = 'all'; return words; }
-    if (valid.length !== studyScope.length) studyScope = valid;
+    if (!valid.length) {
+      studyScope = 'all';
+      saveScope();
+      return words;
+    }
+    if (valid.length !== studyScope.length) {
+      studyScope = valid;
+      saveScope();
+    }
     return words.filter(w => valid.includes(w.packId || 'custom'));
   }
   if (!words.some(w => (w.packId || 'custom') === studyScope)) {
     studyScope = 'all';
+    saveScope();
     return words;
   }
   return words.filter(w => (w.packId || 'custom') === studyScope);
@@ -75,19 +94,72 @@ function getUserGroups() {
 }
 
 function setScope(id) {
-  studyScope = id; statTab = null;
+  studyScope = id;
+  saveScope();
+  statTab = null;
   if (tab === 'study') startStudy();
   if (tab === 'quiz') startQuiz();
   render();
 }
 
-function flag(w) { w.seen = true; w.box = 0; w.due = Date.now(); save(); }
+const FSRS = {
+  REQUEST_RETENTION: 0.90,
+  DECAY: -0.5,
+  FACTOR: 19 / 81,
+
+  retrievability(w, now = Date.now()) {
+    if (!w.seen || !w.fsrsS) return 0;
+    const elapsedDays = Math.max(0, (now - (w.lastRev || now)) / DAY);
+    return Math.pow(1 + this.FACTOR * (elapsedDays / w.fsrsS), this.DECAY);
+  },
+
+  review(w, q, now = Date.now()) {
+    const isFirst = !w.seen || !w.fsrsS;
+    let s = w.fsrsS || 0;
+    let d = w.fsrsD || 5.0;
+    const r = isFirst ? 0.9 : this.retrievability(w, now);
+
+    if (q === 0) {
+      d = Math.min(10, Math.max(1, d + 1.15));
+      s = isFirst ? 0.4 : Math.max(0.4, s * 0.25 * Math.pow(d / 5, -0.3));
+      w.lapses = (w.lapses || 0) + 1;
+      w.needsRelearn = true;
+      w.box = 0;
+      w.due = now + s * DAY;
+    } else {
+      d = Math.min(10, Math.max(1, d - 0.55));
+      if (isFirst) {
+        s = 2.5;
+      } else if (w.needsRelearn) {
+        s = Math.max(1.5, s * 2.2);
+      } else {
+        const growth = 1 + 1.8 * Math.exp(0.12 * (11 - d)) * Math.pow(s, -0.15) * (Math.exp(0.8 * (1 - r)) - 0.9);
+        s = Math.min(365, s * Math.max(1.6, growth));
+      }
+      w.needsRelearn = false;
+      w.box = s >= 45 ? 6 : s >= 25 ? 5 : s >= 12 ? 4 : s >= 5 ? 3 : s >= 2 ? 2 : 1;
+      const nextIntervalDays = (s / this.FACTOR) * (Math.pow(this.REQUEST_RETENTION, 1 / this.DECAY) - 1);
+      w.due = now + Math.max(1, nextIntervalDays) * DAY;
+    }
+
+    w.seen = true;
+    w.fsrsS = Number(s.toFixed(2));
+    w.fsrsD = Number(d.toFixed(2));
+    w.lastRev = now;
+  }
+};
+
+function flag(w) {
+  FSRS.review(w, 0, Date.now());
+  save();
+}
+
 function stats() {
   const list = scopedWords(), n = Date.now();
   return {
     total: list.length,
-    learned: list.filter(w => w.box >= 3).length,
-    due: list.filter(w => w.seen && w.due <= n).length,
+    learned: list.filter(w => (w.fsrsS || 0) >= 10 || w.box >= 3).length,
+    due: list.filter(w => w.seen && (w.due <= n || w.needsRelearn)).length,
     fresh: list.filter(w => !w.seen).length
   };
 }
@@ -105,7 +177,7 @@ function toggleStat(k) { statTab = statTab === k ? null : k; render(); }
 
 function moveToReview(id) {
   const w = words.find(x => x.id === id); if (!w) return;
-  w.seen = true; w.box = 0; w.due = Date.now(); save();
+  w.seen = true; w.box = 0; w.needsRelearn = true; w.due = Date.now(); save();
   S.queue = S.queue.filter(x => x.id !== id);
   if (S.cur && S.cur.id !== id) S.queue.unshift(S.cur);
   S.cur = w; S.flipped = false; statTab = null;
@@ -114,28 +186,56 @@ function moveToReview(id) {
 }
 
 function startStudy() {
-  const list = scopedWords(), n = Date.now();
-  const due = shuffle(list.filter(w => w.seen && w.due <= n));
-  const allFresh = shuffle(list.filter(w => !w.seen));
+  if (typeof sessionKnownIds !== 'undefined') sessionKnownIds = [];
+  if (typeof sessionUnknownIds !== 'undefined') sessionUnknownIds = [];
+  if (typeof openSwipeDrawer !== 'undefined') openSwipeDrawer = null;
+
+  const list = scopedWords(), now = Date.now();
+
+  const hardPool = shuffle(list.filter(w => w.seen && w.needsRelearn));
+  const duePool = list
+    .filter(w => w.seen && !w.needsRelearn && w.due <= now)
+    .sort((a, b) => FSRS.retrievability(a, now) - FSRS.retrievability(b, now));
+  const freshPool = shuffle(list.filter(w => !w.seen));
 
   if (roundSize === 0) {
-    S.queue = shuffle(due.concat(allFresh));
+    S.queue = shuffle(hardPool.concat(duePool, freshPool));
   } else {
-    const freshCap = Math.max(6, Math.round(roundSize * 0.4));
-    const fresh = allFresh.slice(0, freshCap);
-    S.queue = shuffle(due.concat(fresh).slice(0, roundSize));
+    const hardQuota = Math.max(3, Math.round(roundSize * 0.35));
+    const selectedHard = hardPool.slice(0, hardQuota);
+
+    const remainingAfterHard = roundSize - selectedHard.length;
+    const dueQuota = Math.round(remainingAfterHard * 0.55);
+    const selectedDue = duePool.slice(0, dueQuota);
+
+    const usedIds = new Set([...selectedHard, ...selectedDue].map(w => w.id));
+    const selectedFresh = freshPool.slice(0, roundSize - usedIds.size);
+    selectedFresh.forEach(w => usedIds.add(w.id));
+
+    let combined = [...selectedHard, ...selectedDue, ...selectedFresh];
+
+    if (combined.length < roundSize) {
+      const leftovers = shuffle([...hardPool, ...duePool, ...freshPool]).filter(w => !usedIds.has(w.id));
+      combined = combined.concat(leftovers.slice(0, roundSize - combined.length));
+    }
+
+    S.queue = shuffle(combined.slice(0, roundSize));
   }
 
   S.cur = S.queue.shift() || null;
-  S.flipped = false; S.done = 0;
+  S.flipped = false;
+  S.done = 0;
   if (typeof prefetchUpcoming === 'function') prefetchUpcoming();
 }
 
 function rate(q) {
-  const w = S.cur, n = Date.now(); w.seen = true;
-  if (q === 0) { w.box = 0; w.due = n + 6e5; S.queue.splice(Math.min(3, S.queue.length), 0, w); }
-  else { w.box = q === 1 ? Math.max(1, w.box) : Math.min(6, w.box + (q === 3 ? 2 : 1)); w.due = n + IV[w.box] * DAY * (q === 1 ? .5 : 1); S.done++; }
-  save(); S.cur = S.queue.shift() || null; S.flipped = false;
+  const w = S.cur;
+  if (!w) return;
+  FSRS.review(w, q, Date.now());
+  S.done++;
+  save();
+  S.cur = S.queue.shift() || null;
+  S.flipped = false;
   if (typeof prefetchUpcoming === 'function') prefetchUpcoming();
   render();
 }
@@ -178,14 +278,44 @@ function startQuiz() {
   qmode === 'type' ? startType() : startChoice();
 }
 function setMode(m) { qmode = m; startQuiz(); render(); }
-function setTab(x) { tab = x; edit = -1; pdel = -1; pdelFolder = null; preset = false; statTab = null; if (x === 'study') startStudy(); if (x === 'quiz') startQuiz(); render(); scrollTo(0, 0); }
-function setWSub(s) { wSub = s; edit = -1; pdel = -1; pdelFolder = null; render(); }
+
+function setTab(x) {
+  tab = x;
+  edit = -1;
+  pdel = -1;
+  pdelFolder = null;
+  preset = false;
+  statTab = null;
+  openLibCourse = null;
+  if (x === 'study') startStudy();
+  if (x === 'quiz') startQuiz();
+  render();
+  scrollTo(0, 0);
+}
+
+function setWSub(s) {
+  wSub = s;
+  edit = -1;
+  pdel = -1;
+  pdelFolder = null;
+  openLibCourse = null;
+  render();
+}
 
 let pend = { s: '', tr: '', ar: '', en: '', sv: '' }, edit = -1, pendImg = null;
 function addWord() {
   const a = document.getElementById('a-sv').value, m = document.getElementById('a-m').value;
   const e = exOn ? document.getElementById('a-ex').value : '';
-  const x = e.trim() === pend.s ? pend : '';
+  const eTrEl = document.getElementById('a-exT');
+  const manualExTr = (exOn && eTrEl) ? eTrEl.value.trim() : '';
+  let x = '';
+  if (exOn && e.trim()) {
+    if (e.trim() === pend.s) {
+      x = { ...pend, tr: manualExTr || pend.tr };
+    } else if (manualExTr) {
+      x = manualExTr;
+    }
+  }
   if (!a.trim() || !m.trim()) return toast(t('need'));
   const w = mk(a, m, e, x);
   const selEl = document.getElementById('a-folder');
@@ -203,24 +333,60 @@ function addWord() {
   save(); render(); document.getElementById('a-sv').focus();
 }
 
-function toggleEx() { exOn = !exOn; const a = document.getElementById('a-sv').value, m = document.getElementById('a-m').value; render(); document.getElementById('a-sv').value = a; document.getElementById('a-m').value = m; }
-function delWord(i) { if (pdel !== i) { pdel = i; render(); return; } if (words[i].img) idel(words[i].id); words.splice(i, 1); pdel = -1; edit = -1; save(); render(); }
+function toggleEx() {
+  exOn = !exOn;
+  const a = document.getElementById('a-sv').value;
+  const m = document.getElementById('a-m').value;
+  render();
+  document.getElementById('a-sv').value = a;
+  document.getElementById('a-m').value = m;
+  if (exOn && pend.s) {
+    const exEl = document.getElementById('a-ex');
+    const exTEl = document.getElementById('a-exT');
+    if (exEl) exEl.value = pend.s;
+    if (exTEl) exTEl.value = pend.tr || '';
+  }
+}
+
+function delWord(i) {
+  if (pdel !== i) { pdel = i; render(); return; }
+  if (words[i].img) idel(words[i].id);
+  words.splice(i, 1);
+  pdel = -1; edit = -1;
+  save();
+  syncPacksDone();
+  render();
+}
+
 function delFolder(pid) {
   if (pdelFolder !== pid) { pdelFolder = pid; render(); return; }
   words.filter(w => (w.packId || 'custom') === pid).forEach(w => { if (w.img) idel(w.id); });
   words = words.filter(w => (w.packId || 'custom') !== pid);
-  const d = packsDone().filter(id => id !== pid);
-  try { localStorage.setItem(curC().packsKey, JSON.stringify(d)); } catch (e) {}
   if (Array.isArray(studyScope)) {
     studyScope = studyScope.filter(id => id !== pid);
     if (!studyScope.length) studyScope = 'all';
+    saveScope();
   } else if (studyScope === pid) {
     studyScope = 'all';
+    saveScope();
   }
   if (targetPackId === pid) setTargetFolder('custom');
-  pdelFolder = null; edit = -1; save(); render(); toast(t('folderDeleted'));
+  pdelFolder = null; edit = -1;
+  save();
+  syncPacksDone();
+  render();
+  toast(t('folderDeleted'));
 }
-function resetProg() { if (!preset) { preset = true; render(); return; } preset = false; words.forEach(w => { w.box = 0; w.due = 0; w.seen = false; }); save(); startStudy(); render(); toast(t('resetOk')); }
+
+function resetProg() {
+  if (!preset) { preset = true; render(); return; }
+  preset = false;
+  words.forEach(w => {
+    w.box = 0; w.due = 0; w.seen = false;
+    delete w.fsrsS; delete w.fsrsD; delete w.lastRev; delete w.lapses; delete w.needsRelearn;
+  });
+  save(); startStudy(); render(); toast(t('resetOk'));
+}
 
 function editW(i) { edit = i; pdel = -1; render(); scrollTo(0, 0); }
 function editCard() { const i = words.indexOf(S.cur); if (i < 0) return; edit = i; wSub = 'my'; tab = 'words'; pdel = -1; render(); scrollTo(0, 0); }
@@ -245,9 +411,34 @@ function saveEdit() {
   save(); edit = -1; render(); toast(t('saved'));
 }
 
+async function genAddMeaning() {
+  const svEl = document.getElementById('a-sv');
+  const mEl = document.getElementById('a-m');
+  const sv = svEl ? svEl.value.trim() : '';
+  if (!sv) return toast(t('needW'));
+  toast(t('genning'));
+  try {
+    const m = await genMeaningOnly(sv);
+    if (m && mEl) mEl.value = m;
+    else toast(t('apiErr'));
+  } catch (e) { toast(t('apiErr')); }
+}
+
+async function genEditMeaning() {
+  const sv = gv('x-sv');
+  const mEl = document.getElementById('x-m');
+  if (!sv) return toast(t('needW'));
+  toast(t('genning'));
+  try {
+    const m = await genMeaningOnly(sv);
+    if (m && mEl) mEl.value = m;
+    else toast(t('apiErr'));
+  } catch (e) { toast(t('apiErr')); }
+}
+
 async function genEdit() {
   const sv = gv('x-sv'), m = gv('x-m');
-  if (!sv || !m) return toast(t('needW'));
+  if (!sv) return toast(t('needW'));
   toast(t('genning'));
   try {
     const w = words[edit], r = await genSentence(mk(sv, m));
@@ -263,10 +454,10 @@ async function genEdit() {
 
 async function genEditInfo() {
   const sv = gv('x-sv'), m = gv('x-m');
-  if (!sv || !m) return toast(t('needW'));
+  if (!sv) return toast(t('needW'));
   toast(t('genning'));
   try {
-    const w = words[edit], r = await genInfo(mk(sv, m));
+    const w = words[edit], r = await genInfo(mk(sv, m), true);
     const tip = r.tr || r[studyLang] || r.ar || r.en || r.sv || '';
     if (w) {
       w[IK()] = tip;
@@ -278,12 +469,20 @@ async function genEditInfo() {
 
 async function genAdd() {
   const a = document.getElementById('a-sv').value.trim(), m = document.getElementById('a-m').value.trim();
-  if (!a || !m) return toast(t('needW'));
+  if (!a) return toast(t('needW'));
   toast(t('genning'));
   try {
     const r = await genSentence(mk(a, m));
-    pend = { s: r.s, tr: r.tr, ar: r.ar, en: r.en, sv: r.sv };
-    document.getElementById('a-ex').value = r.s;
+    const translated = r.tr || r[studyLang] || r.ar || r.en || '';
+    pend = { s: r.s, tr: translated, ar: r.ar, en: r.en, sv: r.sv };
+    const exEl = document.getElementById('a-ex');
+    const exTEl = document.getElementById('a-exT');
+    if (exEl) exEl.value = r.s;
+    if (exTEl) exTEl.value = translated;
+    if (!m && r.wordTr && r.wordTr[studyLang]) {
+      const mEl = document.getElementById('a-m');
+      if (mEl) mEl.value = r.wordTr[studyLang];
+    }
   } catch (e) { toast(t('apiErr')); }
 }
 
@@ -303,14 +502,22 @@ async function genCardInfo() {
   const w = S.cur;
   toast(t('genning'));
   try {
-    const r = await genInfo(w);
+    const r = await genInfo(w, true);
     w[IK()] = r.tr || r[studyLang] || r.ar || r.en || r.sv || '';
     w.info_ar = r.ar; w.info_en = r.en; w.info_sv = r.sv;
     save(); render();
   } catch (e) { toast(t('apiErr')); }
 }
 
-const packsDone = () => { try { return JSON.parse(localStorage.getItem(curC().packsKey)) || []; } catch (e) { return []; } };
+const packsDone = () => [...new Set(words.map(w => w.packId).filter(id => id && id !== 'custom'))];
+
+function syncPacksDone() {
+  try {
+    localStorage.setItem(curC().packsKey, JSON.stringify(packsDone()));
+  } catch (e) {}
+}
+syncPacksDone();
+
 function getCourseTopics(crs) { if (!crs) return []; if (Array.isArray(crs.topics)) return crs.topics; if (Array.isArray(crs.books)) return crs.books.flatMap(b => b.topics || []); return []; }
 function cleanCourseName(crs) {
   const raw = (lang === 'ar' ? crs.ar : (lang === 'en' ? crs.en : (crs.sv || crs.sw))) || crs.sw || crs.en || '';
@@ -323,107 +530,106 @@ async function addTopic(courseId, topicId) {
   const tp = getCourseTopics(crs).find(q => q.id === topicId);
   if (!tp || loadingPackId) return;
 
-  let items = tp.items;
-  if (!items && tp.url) {
-    loadingPackId = topicId;
-    render();
-    toast(t('packLoading'));
-    try {
+  loadingPackId = topicId;
+  render();
+  toast(t('packLoading'));
+
+  try {
+    let items = tp.items;
+    if (!items && tp.url) {
       const fullUrl = resolveDictUrl(tp.url);
-      const res = await fetchWithTimeout(fullUrl + (fullUrl.includes('?') ? '&' : '?') + 'v=' + Date.now(), { cache: 'no-store' }, 12000);
+      const res = await fetchWithTimeout(
+        fullUrl + (fullUrl.includes('?') ? '&' : '?') + 'v=' + Date.now(),
+        { cache: 'no-store' },
+        12000
+      );
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
       items = Array.isArray(data) ? data : (data.items || data.words || []);
-    } catch (e) {
-      loadingPackId = null;
-      render();
-      return toast(t('packErr'));
-    } finally {
-      loadingPackId = null;
     }
-  }
 
-  if (!items || !items.length) {
-    render();
-    return toast(t('packErr'));
-  }
+    if (!items || !items.length) {
+      throw new Error('Empty items');
+    }
 
-  const have = new Set(words.map(w => w.sv.toLowerCase()));
-  let n = 0, m = 0;
-  const nameAr = getCleanTopicName({ ar: tp.ar, sw: tp.sw, en: tp.en, id: tp.id });
-  const nameEn = (tp.en || tp.sw || tp.ar || tp.id).trim();
-  const nameSw = (tp.sv || tp.sw || tp.en || tp.ar || tp.id).trim();
+    const have = new Set(words.map(w => w.sv.toLowerCase()));
+    let n = 0, m = 0;
+    const nameAr = getCleanTopicName({ ar: tp.ar, sw: tp.sw, sv: tp.sv, en: tp.en, id: tp.id });
+    const nameEn = (tp.en || tp.sw || tp.sv || tp.ar || tp.id).trim();
+    const nameSw = (tp.sv || tp.sw || tp.en || tp.ar || tp.id).trim();
 
-  items.forEach(it => {
-    const term = (it.sv || it.term || it.word || '').trim();
-    if (!term) return;
-    const k = term.toLowerCase();
-    const wAudio = safeUrl(resolveDictUrl(it.audioUrl));
-    const eAudio = safeUrl(resolveDictUrl(it.exAudioUrl));
-    const trans = { ...(it.translations || {}) };
-    if (it.ar) trans.ar = it.ar;
-    if (it.en) trans.en = it.en;
-    if (it.ti) trans.ti = it.ti;
-    if (it.so) trans.so = it.so;
-    if (it.fa) trans.fa = it.fa;
-    if (it.uk) trans.uk = it.uk;
+    items.forEach(it => {
+      const term = (it.sv || it.term || it.word || '').trim();
+      if (!term) return;
+      const k = term.toLowerCase();
+      const wAudio = safeUrl(resolveDictUrl(it.audioUrl));
+      const eAudio = safeUrl(resolveDictUrl(it.exAudioUrl));
+      const trans = { ...(it.translations || {}) };
+      if (it.ar) trans.ar = it.ar;
+      if (it.en) trans.en = it.en;
+      if (it.ti) trans.ti = it.ti;
+      if (it.so) trans.so = it.so;
+      if (it.fa) trans.fa = it.fa;
+      if (it.uk) trans.uk = it.uk;
 
-    if (have.has(k)) {
-      const exW = words.find(w => w.sv.toLowerCase() === k);
-      if (exW) {
-        exW.translations = { ...(exW.translations || {}), ...trans };
-        if (!exW.ar) exW.ar = it.ar || '';
-        if (!exW.en) exW.en = it.en || '';
-        if (!exW.ex && it.ex) exW.ex = it.ex;
-        if (!exW.ex_ar && it.exAr) exW.ex_ar = it.exAr;
-        if (!exW.ex_en && it.exEn) exW.ex_en = it.exEn;
-        if (!exW.info_ar && it.infoAr) exW.info_ar = it.infoAr;
-        if (!exW.info_en && it.infoEn) exW.info_en = it.infoEn;
-        if (!exW.audioUrl && wAudio) exW.audioUrl = wAudio;
-        if (!exW.exAudioUrl && eAudio) exW.exAudioUrl = eAudio;
+      if (have.has(k)) {
+        const exW = words.find(w => w.sv.toLowerCase() === k);
+        if (exW) {
+          exW.translations = { ...(exW.translations || {}), ...trans };
+          if (!exW.ar) exW.ar = it.ar || '';
+          if (!exW.en) exW.en = it.en || '';
+          if (!exW.ex && it.ex) exW.ex = it.ex;
+          if (!exW.ex_ar && it.exAr) exW.ex_ar = it.exAr;
+          if (!exW.ex_en && it.exEn) exW.ex_en = it.exEn;
+          if (!exW.info_ar && it.infoAr) exW.info_ar = it.infoAr;
+          if (!exW.info_en && it.infoEn) exW.info_en = it.infoEn;
+          if (!exW.audioUrl && wAudio) exW.audioUrl = wAudio;
+          if (!exW.exAudioUrl && eAudio) exW.exAudioUrl = eAudio;
+        }
+        m++;
+        return;
       }
-      m++;
-      return;
-    }
-    have.add(k);
-    const w = {
-      sv: term,
-      translations: trans,
-      ar: it.ar || '',
-      en: it.en || '',
-      ex: it.ex || '',
-      ex_ar: it.exAr || '',
-      ex_en: it.exEn || '',
-      ex_sv: it.exSw || '',
-      info_ar: it.infoAr || '',
-      info_en: it.infoEn || '',
-      info_sv: it.infoSw || '',
-      packId: tp.id,
-      packAr: nameAr,
-      packEn: nameEn,
-      packSv: nameSw,
-      id: uid(),
-      lg: 'sv',
-      ts: Date.now(),
-      box: 0,
-      due: 0,
-      seen: false
-    };
-    if (wAudio) w.audioUrl = wAudio;
-    if (eAudio) w.exAudioUrl = eAudio;
-    const imgU = safeUrl(resolveDictUrl(it.imgUrl));
-    if (imgU) w.imgUrl = imgU;
-    words.push(w);
-    n++;
-  });
+      have.add(k);
+      const w = {
+        sv: term,
+        translations: trans,
+        ar: it.ar || '',
+        en: it.en || '',
+        ex: it.ex || '',
+        ex_ar: it.exAr || '',
+        ex_en: it.exEn || '',
+        ex_sv: it.exSw || it.exSv || '',
+        info_ar: it.infoAr || '',
+        info_en: it.infoEn || '',
+        info_sv: it.infoSw || it.infoSv || '',
+        packId: tp.id,
+        packAr: nameAr,
+        packEn: nameEn,
+        packSv: nameSw,
+        id: uid(),
+        lg: 'sv',
+        ts: Date.now(),
+        box: 0,
+        due: 0,
+        seen: false
+      };
+      if (wAudio) w.audioUrl = wAudio;
+      if (eAudio) w.exAudioUrl = eAudio;
+      const imgU = safeUrl(resolveDictUrl(it.imgUrl));
+      if (imgU) w.imgUrl = imgU;
+      words.push(w);
+      n++;
+    });
 
-  const d = packsDone();
-  if (!d.includes(topicId)) {
-    d.push(topicId);
-    try { localStorage.setItem(curC().packsKey, JSON.stringify(d)); } catch (e) {}
+    openMyFolders[tp.id] = true;
+    save();
+    syncPacksDone();
+    toast(t('packRes', { n, m }));
+  } catch (e) {
+    console.error('addTopic failed:', e);
+    toast(t('packErr'));
+  } finally {
+    loadingPackId = null;
+    render();
   }
-  openMyFolders[tp.id] = true;
-  save();
-  render();
-  toast(t('packRes', { n, m }));
 }

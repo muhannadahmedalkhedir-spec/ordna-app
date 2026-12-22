@@ -323,107 +323,110 @@ async function addTopic(courseId, topicId) {
   const tp = getCourseTopics(crs).find(q => q.id === topicId);
   if (!tp || loadingPackId) return;
 
-  let items = tp.items;
-  if (!items && tp.url) {
-    loadingPackId = topicId;
-    render();
-    toast(t('packLoading'));
-    try {
+  loadingPackId = topicId;
+  render();
+  toast(t('packLoading'));
+
+  try {
+    let items = tp.items;
+    if (!items && tp.url) {
       const fullUrl = resolveDictUrl(tp.url);
-      const res = await fetchWithTimeout(fullUrl + (fullUrl.includes('?') ? '&' : '?') + 'v=' + Date.now(), { cache: 'no-store' }, 12000);
+      const res = await fetchWithTimeout(
+        fullUrl + (fullUrl.includes('?') ? '&' : '?') + 'v=' + Date.now(),
+        { cache: 'no-store' },
+        12000
+      );
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json();
       items = Array.isArray(data) ? data : (data.items || data.words || []);
-    } catch (e) {
-      loadingPackId = null;
-      render();
-      return toast(t('packErr'));
-    } finally {
-      loadingPackId = null;
     }
-  }
 
-  if (!items || !items.length) {
-    render();
-    return toast(t('packErr'));
-  }
+    if (!items || !items.length) {
+      throw new Error('Empty items');
+    }
 
-  const have = new Set(words.map(w => w.sv.toLowerCase()));
-  let n = 0, m = 0;
-  const nameAr = getCleanTopicName({ ar: tp.ar, sw: tp.sw, en: tp.en, id: tp.id });
-  const nameEn = (tp.en || tp.sw || tp.ar || tp.id).trim();
-  const nameSw = (tp.sv || tp.sw || tp.en || tp.ar || tp.id).trim();
+    const have = new Set(words.map(w => w.sv.toLowerCase()));
+    let n = 0, m = 0;
+    const nameAr = getCleanTopicName({ ar: tp.ar, sw: tp.sw, sv: tp.sv, en: tp.en, id: tp.id });
+    const nameEn = (tp.en || tp.sw || tp.sv || tp.ar || tp.id).trim();
+    const nameSw = (tp.sv || tp.sw || tp.en || tp.ar || tp.id).trim();
 
-  items.forEach(it => {
-    const term = (it.sv || it.term || it.word || '').trim();
-    if (!term) return;
-    const k = term.toLowerCase();
-    const wAudio = safeUrl(resolveDictUrl(it.audioUrl));
-    const eAudio = safeUrl(resolveDictUrl(it.exAudioUrl));
-    const trans = { ...(it.translations || {}) };
-    if (it.ar) trans.ar = it.ar;
-    if (it.en) trans.en = it.en;
-    if (it.ti) trans.ti = it.ti;
-    if (it.so) trans.so = it.so;
-    if (it.fa) trans.fa = it.fa;
-    if (it.uk) trans.uk = it.uk;
+    items.forEach(it => {
+      const term = (it.sv || it.term || it.word || '').trim();
+      if (!term) return;
+      const k = term.toLowerCase();
+      const wAudio = safeUrl(resolveDictUrl(it.audioUrl));
+      const eAudio = safeUrl(resolveDictUrl(it.exAudioUrl));
+      const trans = { ...(it.translations || {}) };
+      if (it.ar) trans.ar = it.ar;
+      if (it.en) trans.en = it.en;
+      if (it.ti) trans.ti = it.ti;
+      if (it.so) trans.so = it.so;
+      if (it.fa) trans.fa = it.fa;
+      if (it.uk) trans.uk = it.uk;
 
-    if (have.has(k)) {
-      const exW = words.find(w => w.sv.toLowerCase() === k);
-      if (exW) {
-        exW.translations = { ...(exW.translations || {}), ...trans };
-        if (!exW.ar) exW.ar = it.ar || '';
-        if (!exW.en) exW.en = it.en || '';
-        if (!exW.ex && it.ex) exW.ex = it.ex;
-        if (!exW.ex_ar && it.exAr) exW.ex_ar = it.exAr;
-        if (!exW.ex_en && it.exEn) exW.ex_en = it.exEn;
-        if (!exW.info_ar && it.infoAr) exW.info_ar = it.infoAr;
-        if (!exW.info_en && it.infoEn) exW.info_en = it.infoEn;
-        if (!exW.audioUrl && wAudio) exW.audioUrl = wAudio;
-        if (!exW.exAudioUrl && eAudio) exW.exAudioUrl = eAudio;
+      if (have.has(k)) {
+        const exW = words.find(w => w.sv.toLowerCase() === k);
+        if (exW) {
+          exW.translations = { ...(exW.translations || {}), ...trans };
+          if (!exW.ar) exW.ar = it.ar || '';
+          if (!exW.en) exW.en = it.en || '';
+          if (!exW.ex && it.ex) exW.ex = it.ex;
+          if (!exW.ex_ar && it.exAr) exW.ex_ar = it.exAr;
+          if (!exW.ex_en && it.exEn) exW.ex_en = it.exEn;
+          if (!exW.info_ar && it.infoAr) exW.info_ar = it.infoAr;
+          if (!exW.info_en && it.infoEn) exW.info_en = it.infoEn;
+          if (!exW.audioUrl && wAudio) exW.audioUrl = wAudio;
+          if (!exW.exAudioUrl && eAudio) exW.exAudioUrl = eAudio;
+        }
+        m++;
+        return;
       }
-      m++;
-      return;
-    }
-    have.add(k);
-    const w = {
-      sv: term,
-      translations: trans,
-      ar: it.ar || '',
-      en: it.en || '',
-      ex: it.ex || '',
-      ex_ar: it.exAr || '',
-      ex_en: it.exEn || '',
-      ex_sv: it.exSw || '',
-      info_ar: it.infoAr || '',
-      info_en: it.infoEn || '',
-      info_sv: it.infoSw || '',
-      packId: tp.id,
-      packAr: nameAr,
-      packEn: nameEn,
-      packSv: nameSw,
-      id: uid(),
-      lg: 'sv',
-      ts: Date.now(),
-      box: 0,
-      due: 0,
-      seen: false
-    };
-    if (wAudio) w.audioUrl = wAudio;
-    if (eAudio) w.exAudioUrl = eAudio;
-    const imgU = safeUrl(resolveDictUrl(it.imgUrl));
-    if (imgU) w.imgUrl = imgU;
-    words.push(w);
-    n++;
-  });
+      have.add(k);
+      const w = {
+        sv: term,
+        translations: trans,
+        ar: it.ar || '',
+        en: it.en || '',
+        ex: it.ex || '',
+        ex_ar: it.exAr || '',
+        ex_en: it.exEn || '',
+        ex_sv: it.exSw || it.exSv || '',
+        info_ar: it.infoAr || '',
+        info_en: it.infoEn || '',
+        info_sv: it.infoSw || it.infoSv || '',
+        packId: tp.id,
+        packAr: nameAr,
+        packEn: nameEn,
+        packSv: nameSw,
+        id: uid(),
+        lg: 'sv',
+        ts: Date.now(),
+        box: 0,
+        due: 0,
+        seen: false
+      };
+      if (wAudio) w.audioUrl = wAudio;
+      if (eAudio) w.exAudioUrl = eAudio;
+      const imgU = safeUrl(resolveDictUrl(it.imgUrl));
+      if (imgU) w.imgUrl = imgU;
+      words.push(w);
+      n++;
+    });
 
-  const d = packsDone();
-  if (!d.includes(topicId)) {
-    d.push(topicId);
-    try { localStorage.setItem(curC().packsKey, JSON.stringify(d)); } catch (e) {}
+    const d = packsDone();
+    if (!d.includes(topicId)) {
+      d.push(topicId);
+      try { localStorage.setItem(curC().packsKey, JSON.stringify(d)); } catch (e) {}
+    }
+    openMyFolders[tp.id] = true;
+    save();
+    toast(t('packRes', { n, m }));
+  } catch (e) {
+    console.error('addTopic failed:', e);
+    toast(t('packErr'));
+  } finally {
+    loadingPackId = null;
+    render();
   }
-  openMyFolders[tp.id] = true;
-  save();
-  render();
-  toast(t('packRes', { n, m }));
 }

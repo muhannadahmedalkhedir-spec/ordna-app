@@ -172,6 +172,16 @@ function resolveDictUrl(rawUrl) {
   return DICTS_BASE_URL + rawUrl.replace(/^\.?\//, '');
 }
 
+function safeUrl(rawUrl) {
+  const u = String(rawUrl || '').trim();
+  if (!u) return '';
+  try {
+    const parsed = new URL(u, DICTS_BASE_URL);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.href;
+  } catch (e) {}
+  return '';
+}
+
 async function joinClassByCode(rawCode, silent = false) {
   const code = String(rawCode || '').trim().toUpperCase();
   if (!code) return false;

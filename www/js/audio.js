@@ -2,7 +2,7 @@ const cleanSpeak = s => String(s || '').replace(/\s*\([^)]*\)/g, '').replace(/\s
 
 async function makeAudioHash(targetLang, text) {
   const normTxt = cleanSpeak(text).toLowerCase();
-  const raw = `${AUDIO_VERSION}|${targetLang}|${normTxt}`;
+  const raw = `${AUDIO_VERSION}|sv|${normTxt}`;
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
   return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 20);
 }
@@ -122,13 +122,13 @@ function playBlobWithSpeed(b) {
 }
 
 const inflightAudio = new Map();
-async function fetchAndCacheAudio(text, staticUrl = '', targetLang = course) {
+async function fetchAndCacheAudio(text, staticUrl = '') {
   if (isConcept()) return null;
   const speakText = cleanSpeak(text);
   if (!speakText) return null;
 
-  const hash = await makeAudioHash(targetLang, speakText);
-  const cacheKey = `${AUDIO_VERSION}|${targetLang}|${hash}`;
+  const hash = await makeAudioHash('sv', speakText);
+  const cacheKey = `${AUDIO_VERSION}|sv|${hash}`;
 
   let blob = await aget(cacheKey);
   if (blob) return blob;
@@ -151,8 +151,8 @@ async function fetchAndCacheAudio(text, staticUrl = '', targetLang = course) {
         } catch (e) {}
       }
 
-      if (cfg.evo) {
-        const qs = new URLSearchParams({ lang: targetLang, text: speakText });
+      if (cfg.evo !== false) {
+        const qs = new URLSearchParams({ lang: 'sv', text: speakText });
         const wr = await fetch(`${WORKER_URL.replace(/\/+$/, '')}/a/${hash}.mp3?${qs}`);
         if (wr.ok) {
           const wb = await wr.blob();
@@ -172,11 +172,12 @@ async function fetchAndCacheAudio(text, staticUrl = '', targetLang = course) {
   return task;
 }
 
+// نطق الكلمة السويدية أو الجملة السويدية فقط
 async function say(x, staticUrl = '') {
   if (isConcept()) return;
   const speakText = cleanSpeak(x);
   if (!speakText) return;
-  const b = await fetchAndCacheAudio(speakText, staticUrl, course);
+  const b = await fetchAndCacheAudio(speakText, staticUrl);
   if (b) {
     try { await playBlobWithSpeed(b); return; } catch (e) {}
   }
@@ -185,12 +186,12 @@ async function say(x, staticUrl = '') {
 
 function prefetchUpcoming() {
   if (isConcept()) return;
-  if (!cfg.evo && !S.queue.length) return;
+  if (cfg.evo === false && !S.queue.length) return;
   const upcoming = [S.cur, ...S.queue.slice(0, 5)].filter(Boolean);
   upcoming.forEach((w, idx) => {
     setTimeout(() => {
-      fetchAndCacheAudio(w.sv, w.audioUrl || '', course).catch(() => {});
-      if (w.ex) fetchAndCacheAudio(w.ex, w.exAudioUrl || '', course).catch(() => {});
+      fetchAndCacheAudio(w.sv, w.audioUrl || '').catch(() => {});
+      if (w.ex) fetchAndCacheAudio(w.ex, w.exAudioUrl || '').catch(() => {});
     }, idx * 250);
   });
 }
@@ -198,8 +199,8 @@ function prefetchUpcoming() {
 async function reportBadAudio(w) {
   if (!w || isConcept()) return;
   const speakText = cleanSpeak(w.sv);
-  const hash = await makeAudioHash(course, speakText);
-  const cacheKey = `${AUDIO_VERSION}|${course}|${hash}`;
+  const hash = await makeAudioHash('sv', speakText);
+  const cacheKey = `${AUDIO_VERSION}|sv|${hash}`;
   await adel(cacheKey);
   if (w.audioUrl) delete w.audioUrl;
   save();
@@ -207,23 +208,24 @@ async function reportBadAudio(w) {
     await fetch(`${WORKER_URL.replace(/\/+$/, '')}/a/${hash}/report`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lang: course, text: speakText })
+      body: JSON.stringify({ lang: 'sv', text: speakText })
     });
   } catch (e) {}
   toast(t('reportedOk'));
 }
 
 async function sayNative(x) {
-  const lc = curC().langCode, tts = window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.TextToSpeech;
+  const tts = window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.TextToSpeech;
   if (tts) {
-    try { await tts.stop(); await tts.speak({ text: x, lang: lc, rate: cfg.spd || .9, pitch: 1, volume: 1 }); } catch (e) { toast(t('noVoice')); }
+    try { await tts.stop(); await tts.speak({ text: x, lang: 'sv-SE', rate: cfg.spd || .9, pitch: 1, volume: 1 }); } catch (e) { toast(t('noVoice')); }
     return;
   }
   try {
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(x);
-    u.lang = lc; u.rate = cfg.spd || .9;
-    const v = speechSynthesis.getVoices().find(v => v.lang && v.lang.toLowerCase().startsWith(course));
+    u.lang = 'sv-SE';
+    u.rate = cfg.spd || .9;
+    const v = speechSynthesis.getVoices().find(v => v.lang && v.lang.toLowerCase().startsWith('sv'));
     if (v) u.voice = v;
     speechSynthesis.speak(u);
   } catch (e) {}

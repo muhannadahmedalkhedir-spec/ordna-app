@@ -11,16 +11,16 @@ const COURSES = {
     targetKey: 'ordna-target-sv',
     isConcept: false,
     langCode: 'sv-SE',
-    sv: 'Svenska · Skola & SFI',
-    ar: 'السويدية · للمدارس و SFI',
-    en: 'Swedish · Schools & SFI',
+    sv: 'Svenska Ordkort',
+    ar: 'بطاقات اللغة السويدية',
+    en: 'Swedish Flashcards',
     native: 'Svenska',
     gemName: 'Swedish',
     articleRx: /^(en|ett|att) /,
-    sampleTest: 'Hej! Välkommen till lektionen i svenska.',
-    packsPhSv: 'Sök ordlistor (t.ex. SFI B, Verb, Hälsa...)',
-    packsPhAr: 'ابحث عن مجموعات كروت سويدية (مثل: SFI B، الأفعال...)',
-    packsPhEn: 'Search Swedish card decks (e.g. SFI B, Verbs...)',
+    sampleTest: 'Hej! Välkommen till Ordkort.',
+    packsPhSv: 'Sök ordlistor (t.ex. Verb, Hälsa, Vardag...)',
+    packsPhAr: 'ابحث عن مجموعات كروت سويدية (مثل: الأفعال، الصحة...)',
+    packsPhEn: 'Search Swedish card decks (e.g. Verbs, Health...)',
     exPhSv: 'En exempelmening på svenska',
     exPhAr: 'جملة مثال بالسويدية',
     exPhEn: 'An example sentence in Swedish'
@@ -31,6 +31,7 @@ const DEFAULT_CFG = { evo: true, spd: 0.9 };
 const DAY = 864e5, IV = [0, 1, 3, 7, 16, 35, 90];
 
 const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+const safeId = v => String(v || '').replace(/[^a-zA-Z0-9_.:-]/g, '').slice(0, 80);
 const esc = s => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 let openMenu = null;
@@ -55,9 +56,12 @@ applyTheme();
 
 let userAuth = null;
 try { userAuth = JSON.parse(localStorage.getItem('ordna-auth')); } catch (e) {}
+if (userAuth && userAuth.mode !== 'guest') {
+  userAuth = { mode: 'guest', ts: Date.now() };
+  try { localStorage.setItem('ordna-auth', JSON.stringify(userAuth)); } catch (e) {}
+}
 
 let activeClass = null;
-try { activeClass = JSON.parse(localStorage.getItem('ordna-active-class')); } catch (e) {}
 
 let course = 'sv';
 const curC = () => COURSES.sv;
@@ -78,13 +82,16 @@ const exPhTxt = () => lang === 'sv' ? curC().exPhSv : (lang === 'ar' ? curC().ex
 const packsPhTxt = () => lang === 'sv' ? curC().packsPhSv : (lang === 'ar' ? curC().packsPhAr : curC().packsPhEn);
 
 function getWordMeaning(w, targetSl = studyLang) {
+  if (!w) return '';
   if (w.translations && w.translations[targetSl]) return w.translations[targetSl];
+  if (targetSl === 'sv') return w.sv_def || '';
   if (w[targetSl]) return w[targetSl];
-  const fallbackKey = ['ar', 'en', 'sv', 'ti', 'so', 'fa', 'uk'].find(k => (w.translations && w.translations[k]) || w[k]);
-  return fallbackKey ? ((w.translations && w.translations[fallbackKey]) || w[fallbackKey]) : '';
+  const fallbackKey = ['ar', 'en', 'ti', 'so', 'fa', 'uk'].find(k => (w.translations && w.translations[k]) || w[k]);
+  if (fallbackKey) return (w.translations && w.translations[fallbackKey]) || w[fallbackKey] || '';
+  return (w.translations && w.translations.sv) || w.sv_def || '';
 }
 
-const trOf = w => w[XK()] || w.exTr || w.exAr || w.exEn || '';
+const trOf = w => w[XK()] || (w.exTranslations && w.exTranslations[studyLang]) || w.exTr || w.exAr || w.exEn || '';
 const infoOf = w => w[IK()] || w.infoTr || w.infoAr || w.infoEn || '';
 const hasAllInfo = w => Boolean(infoOf(w));
 
@@ -104,6 +111,7 @@ const mk = (sv, m, ex, trObj) => {
   if (m) {
     w.translations[sl] = m.trim();
     if (sl === 'ar' || sl === 'en') w[sl] = m.trim();
+    if (sl === 'sv') w.sv_def = m.trim();
   }
   if (trObj) {
     if (typeof trObj === 'string') w[XK()] = trObj.trim();
@@ -123,13 +131,14 @@ function loadWords() {
   try { words = JSON.parse(localStorage.getItem(curC().key)); } catch (e) {}
   if (!Array.isArray(words)) words = [];
   words.forEach(w => {
-    if (!w.id) w.id = uid();
+    w.id = safeId(w.id) || uid();
     if (!w.lg) w.lg = 'sv';
     if (!w.ts) w.ts = Date.now();
-    if (!w.packId) w.packId = 'custom';
+    w.packId = safeId(w.packId) || 'custom';
     if (!w.translations) w.translations = {};
     if (w.ar && !w.translations.ar) w.translations.ar = w.ar;
     if (w.en && !w.translations.en) w.translations.en = w.en;
+    if (w.sv_def && !w.translations.sv) w.translations.sv = w.sv_def;
   });
 }
 loadWords();
@@ -150,10 +159,13 @@ const rowH = w => `<div class="row"><div class="w"><b dir="ltr" lang="sv">${esc(
 function toast(m, ms) {
   const e = document.getElementById('toast');
   if (!e) return;
+  e.style.pointerEvents = 'none';
+  e.style.padding = '8px 14px';
+  e.style.fontSize = '13px';
   e.textContent = m;
   e.classList.add('show');
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => e.classList.remove('show'), ms || 2600);
+  toast.t = setTimeout(() => e.classList.remove('show'), ms || 1500);
 }
 
 async function fetchWithTimeout(resource, options = {}, timeoutMs = 12000) {
@@ -168,63 +180,23 @@ async function fetchWithTimeout(resource, options = {}, timeoutMs = 12000) {
 
 function resolveDictUrl(rawUrl) {
   if (!rawUrl) return '';
-  if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) return rawUrl;
+  if (rawUrl.startsWith('https://')) return rawUrl;
+  if (rawUrl.startsWith('http://')) return '';
   return DICTS_BASE_URL + rawUrl.replace(/^\.?\//, '');
 }
 
-async function joinClassByCode(rawCode, silent = false) {
-  const code = String(rawCode || '').trim().toUpperCase();
-  if (!code) return false;
+function safeUrl(rawUrl) {
+  const u = String(rawUrl || '').trim();
+  if (!u || /^http:/i.test(u)) return '';
   try {
-    const res = await fetchWithTimeout(`${WORKER_URL}/api/class/${encodeURIComponent(code)}`);
-    const data = await res.json();
-    if (!res.ok || !data.ok) {
-      if (!silent) toast(t('classNotFound'));
-      return false;
-    }
+    const parsed = new URL(u, DICTS_BASE_URL);
+    if (parsed.protocol === 'https:') return parsed.href;
+  } catch (e) {}
+  return '';
+}
 
-    activeClass = {
-      code: data.code,
-      title: data.title,
-      school: data.school,
-      updatedAt: data.updatedAt
-    };
-    try { localStorage.setItem('ordna-active-class', JSON.stringify(activeClass)); } catch (e) {}
-
-    const packId = `class_${data.code}`;
-    const existingMap = new Map(words.filter(w => w.packId === packId).map(w => [w.sv.toLowerCase(), w]));
-
-    const otherWords = words.filter(w => w.packId !== packId);
-    const syncedCards = (data.cards || []).map(c => {
-      const prev = existingMap.get((c.sv || '').toLowerCase());
-      return {
-        id: prev ? prev.id : (c.id || uid()),
-        sv: c.sv,
-        translations: c.translations || {},
-        ar: (c.translations && c.translations.ar) || '',
-        en: (c.translations && c.translations.en) || '',
-        ex: c.ex || '',
-        info_sv: c.info || '',
-        packId,
-        packSv: `${data.title} (${data.code})`,
-        packAr: `${data.title} (${data.code})`,
-        packEn: `${data.title} (${data.code})`,
-        lg: 'sv',
-        ts: prev ? prev.ts : Date.now(),
-        box: prev ? prev.box : 0,
-        due: prev ? prev.due : 0,
-        seen: prev ? prev.seen : false
-      };
-    });
-
-    words = [...syncedCards, ...otherWords];
-    save();
-    if (!silent) toast(t('classJoined', { title: data.title, n: syncedCards.length }));
-    return true;
-  } catch (e) {
-    if (!silent) toast(t('packErr'));
-    return false;
-  }
+async function joinClassByCode() {
+  return false;
 }
 
 const IDBI = () => new Promise((ok, no) => { const r = indexedDB.open('ordna-img', 1); r.onupgradeneeded = () => r.result.createObjectStore('i'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
